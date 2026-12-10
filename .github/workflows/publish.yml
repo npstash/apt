@@ -1,0 +1,88 @@
+name: Publish
+
+# Pull the .deb release assets of each repository in sources.txt and publish the apt repository
+# on GitHub Pages. Skip the deploy when the set of packages is the same as in the last deploy.
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Deploy also when the set of packages did not change
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One publication at a time. Do not cancel a deploy that runs.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the apt tools
+        run: |
+          command -v apt-ftparchive >/dev/null && command -v dpkg-deb >/dev/null && exit 0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils dpkg
+
+      - id: pages
+        uses: actions/configure-pages@v6
+
+      # Lists the releases with gh api and the token of the workflow. The repositories are public.
+      - name: Build the apt repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash run.sh --sources sources.txt --out .local_assets/site
+
+      # manifest.txt of the site has one line "<pool path> <sha256>" for each .deb.
+      - id: compare
+        name: Compare with the last deploy
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" = "true" ]; then
+            echo "Deploy is forced."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          elif curl -fsSL --retry 3 "$BASE_URL/manifest.txt" -o .local_assets/published-manifest.txt \
+              && cmp -s .local_assets/published-manifest.txt .local_assets/site/manifest.txt; then
+            echo "The set of packages did not change. No deploy."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "The set of packages changed, or no published manifest is available."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "### Packages"
+            echo '```'
+            cat .local_assets/site/manifest.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.compare.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: .local_assets/site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,8 @@
+# Python virtual environment
+.venv/
+
+# Python bytecode
+__pycache__/
+
+# Generated and intermediate files, e.g. the site of the apt repository and the test output
+.local_assets/

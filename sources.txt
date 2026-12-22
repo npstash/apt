@@ -1,5 +1,5 @@
 # The sources of the apt repository. Write one source in each line: <owner/repo> <package>.
 # The workflow takes each release asset <package>_<version>_all.deb with the tag <package>-v<version>.
-npstash/maya-auth maya-auth
-npstash/vaultkeeper_daemon maya-auth-vaultkeeper-daemon
+npstash/maya-creds maya-creds
+npstash/vaultkeeper_daemon maya-creds-vaultkeeper-daemon
 npstash/gustav_hostops gustav-hostops

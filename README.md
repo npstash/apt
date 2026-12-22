@@ -1,6 +1,6 @@
 # apt
 
-The apt repository of the npstash packages, e.g. `maya-auth`, `maya-auth-vaultkeeper-daemon` and
+The apt repository of the npstash packages, e.g. `maya-creds`, `maya-creds-vaultkeeper-daemon` and
 `gustav-hostops`. GitHub Pages serves it at https://npstash.github.io/apt with the suite `stable`
 and the component `main`. The index page of the site shows the packages and their versions.
 
@@ -12,7 +12,7 @@ Add this source line on a host one time, e.g. in `/etc/apt/sources.list.d/npstas
 deb [trusted=yes] https://npstash.github.io/apt stable main
 ```
 
-Then run `apt-get update` and install a package, e.g. `apt-get install maya-auth`.
+Then run `apt-get update` and install a package, e.g. `apt-get install maya-creds`.
 
 The repository is not signed: it has no `InRelease` and no `Release.gpg`. `[trusted=yes]` tells
 apt to accept it without a signature. apt does not verify the origin of the packages. HTTPS and
@@ -40,7 +40,7 @@ A failed listing or download stops the run. The published site then stays unchan
 
 A source repository must be public. Each release of it must have:
 
-- the tag `<package>-v<version>`, e.g. `maya-auth-v1.2.0`;
+- the tag `<package>-v<version>`, e.g. `maya-creds-v1.2.0`;
 - the asset `<package>_<version>_all.deb` with `Architecture: all`;
 - the asset `SHA256SUMS` with a line `<sha256>  <package>_<version>_all.deb`.
 

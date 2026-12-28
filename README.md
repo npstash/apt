@@ -1,7 +1,7 @@
 # apt
 
 The apt repository of the npstash packages, e.g. `maya-creds`, `maya-creds-vaultkeeper-daemon` and
-`gustav-hostops`. GitHub Pages serves it at https://npstash.github.io/apt with the suite `stable`
+`maya-hostops`. GitHub Pages serves it at https://npstash.github.io/apt with the suite `stable`
 and the component `main`. The index page of the site shows the packages and their versions.
 
 ## Use

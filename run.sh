@@ -14,6 +14,11 @@ fi
 if [[ "${1:-}" == "test" ]]; then
     shift
     "$dir/.venv/bin/python" -m pip install --quiet -r "$dir/requirements-dev.txt"
+    # The tests need apt-ftparchive. A CI runner does not have it.
+    if [[ -n "${CI:-}" ]] && ! command -v apt-ftparchive >/dev/null; then
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends apt-utils
+    fi
     exec "$dir/.venv/bin/python" -m pytest "$dir/tests" "$@"
 fi
 exec "$dir/.venv/bin/python" "$dir/src/build_repo.py" "$@"

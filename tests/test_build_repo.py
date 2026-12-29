@@ -1,4 +1,4 @@
-"""Tests of build_repo.py with fake release listings and small .deb files from dpkg-deb."""
+"""Tests of build_repo.py and sign_repo.py with fake release listings and small .deb files from dpkg-deb."""
 
 from __future__ import annotations
 
@@ -14,9 +14,54 @@ from pathlib import Path
 import pytest
 
 import build_repo
+import sign_repo
 
 ROOT: Path = Path(__file__).resolve().parent.parent
 SCRIPT: Path = ROOT / "src" / "build_repo.py"
+SIGN_SCRIPT: Path = ROOT / "src" / "sign_repo.py"
+
+
+@dataclass(frozen=True)
+class Key:
+    private: bytes
+    public: str
+
+
+def make_key(folder: Path, name: str) -> Key:
+    """Make a signing key in a gpg home of its own."""
+    home: Path = folder / name
+    home.mkdir(mode=0o700)
+    env: dict[str, str] = {**os.environ, "GNUPGHOME": str(home)}
+
+    def gpg(*arguments: str) -> bytes:
+        return subprocess.run(["gpg", "--batch", *arguments], env=env, check=True, capture_output=True).stdout
+
+    gpg("--passphrase", "", "--quick-gen-key", name, "ed25519", "sign", "never")
+    key = Key(private=gpg("--armor", "--export-secret-keys"), public=gpg("--armor", "--export").decode())
+    subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=env, check=False, capture_output=True)
+    return key
+
+
+@pytest.fixture(scope="session")
+def key(tmp_path_factory: pytest.TempPathFactory) -> Key:
+    return make_key(tmp_path_factory.mktemp("k"), "test")
+
+
+@pytest.fixture(scope="session")
+def other_key(tmp_path_factory: pytest.TempPathFactory) -> Key:
+    return make_key(tmp_path_factory.mktemp("k"), "other")
+
+
+def write_apt_source(path: Path, site: Path, key: Key) -> Path:
+    """Write an apt source in the format of npstash.sources, for a file:// site."""
+    block: str = "".join(f" {line or '.'}\n" for line in key.public.splitlines())
+    path.write_text(f"Types: deb\nURIs: {site.as_uri()}\nSuites: stable\nComponents: main\nSigned-By:\n{block}")
+    return path
+
+
+def run_sign(site: Path, private_key: bytes) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run([sys.executable, str(SIGN_SCRIPT), "--site", str(site)], input=private_key,
+                          capture_output=True, check=False)
 
 
 def make_deb(folder: Path, package: str, version: str, architecture: str = "all") -> Path:
@@ -82,9 +127,12 @@ class FakeReleases:
         return folder
 
 
-def run_script(sources: Path, out: Path, listings: Path) -> subprocess.CompletedProcess[str]:
+def run_script(
+    sources: Path, out: Path, listings: Path, apt_source: Path = build_repo.APT_SOURCE,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--sources", str(sources), "--out", str(out), "--releases-dir", str(listings)],
+        [sys.executable, str(SCRIPT), "--sources", str(sources), "--out", str(out), "--releases-dir", str(listings),
+         "--apt-source", str(apt_source)],
         capture_output=True, text=True, check=False, env={**os.environ, "GITHUB_ACTIONS": "false"},
     )
 
@@ -119,7 +167,7 @@ def release_hashes(release: str) -> dict[str, str]:
 
 
 def apt_root(tmp_path: Path, site: Path) -> tuple[Path, dict[str, str]]:
-    """Make a private apt root with a file:// source line to `site`. Return the root and the environment."""
+    """Make a private apt root with the apt source of `site`. Return the root and the environment."""
     root: Path = tmp_path / "apt-root"
     for folder in [
         "etc/apt/apt.conf.d", "etc/apt/sources.list.d", "etc/apt/preferences.d", "etc/apt/trusted.gpg.d",
@@ -127,7 +175,8 @@ def apt_root(tmp_path: Path, site: Path) -> tuple[Path, dict[str, str]]:
     ]:
         (root / folder).mkdir(parents=True)
     (root / "var/lib/dpkg/status").write_text("")
-    (root / "etc/apt/sources.list").write_text(f"deb [trusted=yes] {site.as_uri()} stable main\n")
+    source: bytes = (site / build_repo.APT_SOURCE_NAME).read_bytes()
+    (root / "etc/apt/sources.list.d" / build_repo.APT_SOURCE_NAME).write_bytes(source)
     config: Path = root / "etc/apt/apt.conf"
     config.write_text(
         f'Dir "{root}/";\n'
@@ -203,23 +252,25 @@ def test_build_takes_valid_releases_only(tmp_path: Path, debs: Path, sources: Pa
     for path in ["main/binary-amd64/Packages", "main/binary-amd64/Packages.gz",
                  "main/binary-all/Packages", "main/binary-all/Packages.gz"]:
         assert hashes[path] == hashlib.sha256((out / "dists/stable" / path).read_bytes()).hexdigest()
-    assert not (out / "dists/stable/InRelease").exists()
-    assert not (out / "dists/stable/Release.gpg").exists()
 
     manifest: list[str] = (out / "manifest.txt").read_text().splitlines()
-    assert [line.split()[0] for line in manifest] == pool
+    assert [line.split()[0] for line in manifest] == ["npstash.sources", *pool]
+    assert (out / "npstash.sources").read_bytes() == (ROOT / "npstash.sources").read_bytes()
     page: str = (out / "index.html").read_text()
-    assert "deb [trusted=yes] https://npstash.github.io/apt stable main" in page
+    assert "https://npstash.github.io/apt/npstash.sources" in page and "trusted=yes" not in page
     assert "1.1.0" in page and "beta-tool" in page
 
 
-def test_apt_get_reads_the_repository(tmp_path: Path, debs: Path, sources: Path) -> None:
+def test_apt_get_reads_the_signed_repository(tmp_path: Path, debs: Path, sources: Path, key: Key) -> None:
     fake = FakeReleases(tmp_path / "fake")
     fake.add("owner/alpha-repo", "alpha-v1.0.0", [debs / "alpha_1.0.0_all.deb"])
     fake.add("owner/alpha-repo", "alpha-v1.1.0", [debs / "alpha_1.1.0_all.deb"])
     fake.add("owner/beta-repo", "beta-tool-v0.1.0", [debs / "beta-tool_0.1.0_all.deb"])
     out: Path = tmp_path / "site"
-    assert run_script(sources, out, fake.write()).returncode == 0
+    apt_source: Path = write_apt_source(tmp_path / "npstash.sources", out, key)
+    assert run_script(sources, out, fake.write(), apt_source).returncode == 0
+    signed = run_sign(out, key.private)
+    assert signed.returncode == 0, signed.stderr
     _root, env = apt_root(tmp_path, out)
 
     update = subprocess.run(["apt-get", "update"], env=env, capture_output=True, text=True, check=False)
@@ -236,15 +287,17 @@ def test_apt_get_reads_the_repository(tmp_path: Path, debs: Path, sources: Path)
     assert (tmp_path / "alpha_1.0.0_all.deb").read_bytes() == (debs / "alpha_1.0.0_all.deb").read_bytes()
 
 
-def test_no_release_gives_an_empty_valid_repository(tmp_path: Path, sources: Path) -> None:
+def test_no_release_gives_an_empty_valid_repository(tmp_path: Path, sources: Path, key: Key) -> None:
     out: Path = tmp_path / "site"
+    apt_source: Path = write_apt_source(tmp_path / "npstash.sources", out, key)
 
-    result = run_script(sources, out, FakeReleases(tmp_path / "fake").write())
+    result = run_script(sources, out, FakeReleases(tmp_path / "fake").write(), apt_source)
 
     assert result.returncode == 0, result.stderr
     assert (out / "dists/stable/main/binary-amd64/Packages").read_text() == ""
-    assert (out / "manifest.txt").read_text() == ""
+    assert [line.split()[0] for line in (out / "manifest.txt").read_text().splitlines()] == ["npstash.sources"]
     assert "No packages." in (out / "index.html").read_text()
+    assert run_sign(out, key.private).returncode == 0
     _root, env = apt_root(tmp_path, out)
     update = subprocess.run(["apt-get", "update"], env=env, capture_output=True, text=True, check=False)
     assert update.returncode == 0, update.stdout + update.stderr
@@ -325,3 +378,45 @@ def test_github_source_failure_stops_the_build(tmp_path: Path) -> None:
     gh.chmod(0o755)
     with pytest.raises(build_repo.BuildError, match="404"):
         build_repo.GitHubReleaseSource(gh=str(gh)).releases("owner/missing")
+
+
+@pytest.mark.parametrize("change", ["unsigned", "changed"])
+def test_apt_get_refuses_a_repository_without_a_valid_signature(
+    tmp_path: Path, sources: Path, key: Key, change: str,
+) -> None:
+    out: Path = tmp_path / "site"
+    apt_source: Path = write_apt_source(tmp_path / "npstash.sources", out, key)
+    assert run_script(sources, out, FakeReleases(tmp_path / "fake").write(), apt_source).returncode == 0
+    if change == "changed":
+        assert run_sign(out, key.private).returncode == 0
+        in_release: Path = out / "dists/stable/InRelease"
+        in_release.write_text(in_release.read_text().replace("Origin: npstash", "Origin: changed"))
+    _root, env = apt_root(tmp_path, out)
+
+    update = subprocess.run(["apt-get", "update"], env=env, capture_output=True, text=True, check=False)
+
+    assert update.returncode != 0, update.stdout + update.stderr
+
+
+def test_a_key_that_is_not_the_one_of_the_site_is_refused(
+    tmp_path: Path, sources: Path, key: Key, other_key: Key,
+) -> None:
+    out: Path = tmp_path / "site"
+    apt_source: Path = write_apt_source(tmp_path / "npstash.sources", out, key)
+    assert run_script(sources, out, FakeReleases(tmp_path / "fake").write(), apt_source).returncode == 0
+
+    for private in (other_key.private, b"\n"):
+        result = run_sign(out, private)
+        assert result.returncode == 1
+        assert not (out / "dists/stable/InRelease").exists()
+        assert not (out / "dists/stable/Release.gpg").exists()
+
+
+def test_the_apt_source_of_the_repository_has_the_site_and_a_public_key() -> None:
+    text: str = build_repo.APT_SOURCE.read_text()
+    assert parse_stanzas(text.split("\n", 1)[1])[0] == {
+        "Types": "deb", "URIs": build_repo.SITE_URL, "Suites": "stable", "Components": "main", "Signed-By": "",
+    }
+    armored: str = sign_repo.public_key(text)
+    assert armored.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n")
+    assert "PRIVATE" not in text

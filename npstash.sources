@@ -1,0 +1,15 @@
+# The apt source of the npstash packages. Each npstash package writes this file again: do not change it.
+Types: deb
+URIs: https://npstash.github.io/apt
+Suites: stable
+Components: main
+Signed-By:
+ -----BEGIN PGP PUBLIC KEY BLOCK-----
+ .
+ mDMEazQHDRYJKwYBBAHaRw8BAQdAXXagnBlVsow/iCw6/gqztLwODN/FvAvNSEqd
+ MJwgx2K0Fm5wc3Rhc2ggYXB0IHJlcG9zaXRvcnmIkwQTFgoAOxYhBG0XfuDV98xI
+ E0WLpUfJDXITBLYnBQJrNAcNAhsDBQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheA
+ AAoJEEfJDXITBLYn3VQBAPBjgGf4+qwyeYlZ4jXF92/4CMc8UgQv8mj9SQ06ThCW
+ AQD18eihaAdoAWqqgDdffH6xjypPb/fIXwXtgJmaqG5eDQ==
+ =ob5I
+ -----END PGP PUBLIC KEY BLOCK-----

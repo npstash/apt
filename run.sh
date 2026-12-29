@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launcher. Makes or updates the runtime in .venv/.
 #   run.sh test [pytest args]   install the test dependencies and run the tests
+#   run.sh sign [args]          sign the built repository, see src/sign_repo.py; the private key comes on stdin
 #   run.sh [args]               build the apt repository, see src/build_repo.py
 set -euo pipefail
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,5 +21,9 @@ if [[ "${1:-}" == "test" ]]; then
         sudo apt-get install -y -q --no-install-recommends apt-utils
     fi
     exec "$dir/.venv/bin/python" -m pytest "$dir/tests" "$@"
+fi
+if [[ "${1:-}" == "sign" ]]; then
+    shift
+    exec "$dir/.venv/bin/python" "$dir/src/sign_repo.py" "$@"
 fi
 exec "$dir/.venv/bin/python" "$dir/src/build_repo.py" "$@"

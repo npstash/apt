@@ -1,10 +1,11 @@
-"""Build an unsigned apt repository from the GitHub releases of the source repositories.
+"""Build the apt repository from the GitHub releases of the source repositories.
 
 The script reads the sources file, takes the .deb assets of each release, verifies them against
-the SHA256SUMS asset, and writes the pool, the indexes, a manifest and an index page into a folder.
+the SHA256SUMS asset, and writes the pool, the indexes, the apt source, a manifest and an index page into a folder.
+sign_repo.py signs the result.
 
 Usage:
-    build_repo.py --sources sources.txt --out DIR [--releases-dir DIR]
+    build_repo.py --sources sources.txt --out DIR [--apt-source FILE] [--releases-dir DIR]
 
 Without --releases-dir, the script lists the releases with `gh api` (set GH_TOKEN).
 With --releases-dir, it reads each listing from DIR/<owner>/<repo>.json, in the format of the
@@ -34,7 +35,9 @@ COMPONENT: str = "main"
 ARCHITECTURES: tuple[str, ...] = ("amd64", "all")
 ORIGIN: str = "npstash"
 SITE_URL: str = "https://npstash.github.io/apt"
-SOURCE_LINE: str = f"deb [trusted=yes] {SITE_URL} {SUITE} {COMPONENT}"
+APT_SOURCE_NAME: str = "npstash.sources"
+APT_SOURCE: Path = Path(__file__).resolve().parent.parent / APT_SOURCE_NAME
+INSTALL_COMMAND: str = f"sudo curl -fsSL -o /etc/apt/sources.list.d/{APT_SOURCE_NAME} {SITE_URL}/{APT_SOURCE_NAME}"
 MANIFEST_NAME: str = "manifest.txt"
 CHECKSUMS_ASSET: str = "SHA256SUMS"
 
@@ -276,7 +279,7 @@ def write_indexes(site: Path) -> None:
         "Codename": SUITE,
         "Architectures": " ".join(ARCHITECTURES),
         "Components": COMPONENT,
-        "Description": "Unsigned apt repository of npstash",
+        "Description": "The apt repository of npstash",
     }
     arguments: list[str] = []
     for key, value in options.items():
@@ -286,8 +289,9 @@ def write_indexes(site: Path) -> None:
 
 
 def write_manifest(site: Path, entries: list[PoolEntry]) -> None:
-    """Write one line `<path> <sha256>` for each .deb. The workflow compares it with the last deploy."""
-    lines: list[str] = sorted(f"{entry.path} {entry.sha256}" for entry in entries)
+    """Write one line `<path> <sha256>` for the apt source and each .deb. The workflow compares it with the last deploy."""
+    source_hash: str = hashlib.sha256((site / APT_SOURCE_NAME).read_bytes()).hexdigest()
+    lines: list[str] = [f"{APT_SOURCE_NAME} {source_hash}", *sorted(f"{entry.path} {entry.sha256}" for entry in entries)]
     (site / MANIFEST_NAME).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
@@ -303,9 +307,10 @@ def write_index_page(site: Path, entries: list[PoolEntry]) -> None:
 <head><meta charset="utf-8"><title>npstash apt repository</title></head>
 <body>
 <h1>npstash apt repository</h1>
-<p>This apt repository is not signed. Add this source line on a host, e.g. in
-<code>/etc/apt/sources.list.d/npstash.list</code>:</p>
-<pre>{html.escape(SOURCE_LINE)}</pre>
+<p>This apt repository is signed. Each package installs the apt source <a href="{APT_SOURCE_NAME}">{APT_SOURCE_NAME}</a>.
+On a host without an npstash package, install the source first:</p>
+<pre>{html.escape(INSTALL_COMMAND)}
+sudo apt update</pre>
 <h2>Packages</h2>
 <table>
 <tr><th>Package</th><th>Version</th><th>File</th></tr>
@@ -317,7 +322,7 @@ def write_index_page(site: Path, entries: list[PoolEntry]) -> None:
     (site / "index.html").write_text(page, encoding="utf-8")
 
 
-def build(sources: list[Source], releases: ReleaseSource, site: Path) -> list[PoolEntry]:
+def build(sources: list[Source], releases: ReleaseSource, site: Path, apt_source: Path) -> list[PoolEntry]:
     """Write the full apt repository into the folder `site`. The folder must be empty or absent."""
     if site.exists() and any(site.iterdir()):
         raise BuildError(f"{site} is not empty")
@@ -326,19 +331,22 @@ def build(sources: list[Source], releases: ReleaseSource, site: Path) -> list[Po
     for source in sources:
         entries += collect(source, releases, site)
     write_indexes(site)
+    shutil.copyfile(apt_source, site / APT_SOURCE_NAME)
     write_manifest(site, entries)
     write_index_page(site, entries)
     return entries
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Build the unsigned apt repository into a folder.")
+    parser = argparse.ArgumentParser(description="Build the apt repository into a folder.")
     parser.add_argument("--sources", type=Path, required=True, help="the sources file")
     parser.add_argument("--out", type=Path, required=True, help="an empty or absent folder for the site")
+    parser.add_argument("--apt-source", type=Path, default=APT_SOURCE, help="the apt source with the public key")
     parser.add_argument("--releases-dir", type=Path, help="read the listings from DIR/<owner>/<repo>.json")
     args = parser.parse_args(argv)
     sources_file: Path = args.sources
     out: Path = args.out
+    apt_source: Path = args.apt_source
     releases_dir: Path | None = args.releases_dir
     releases: ReleaseSource = GitHubReleaseSource() if releases_dir is None else DirectoryReleaseSource(releases_dir)
     try:
@@ -348,7 +356,7 @@ def main(argv: list[str]) -> int:
         with tempfile.TemporaryDirectory(dir=out.parent) as work:
             # Build in a work folder, then move: a failed build leaves no half site in `out`.
             site: Path = Path(work) / "site"
-            entries: list[PoolEntry] = build(read_sources(sources_file), releases, site)
+            entries: list[PoolEntry] = build(read_sources(sources_file), releases, site, apt_source)
             out.rmdir()
             shutil.move(str(site), str(out))
     except BuildError as error:

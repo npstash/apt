@@ -1,7 +1,8 @@
 name: Publish
 
 # Pull the .deb release assets of each repository in sources.txt and publish the apt repository
-# on GitHub Pages. Skip the deploy when the set of packages is the same as in the last deploy.
+# on GitHub Pages. Skip the deploy when the packages and the apt source are the same as in the last deploy.
+# Only the deploy job gets the signing key: the secret APT_SIGNING_KEY of the environment github-pages.
 
 on:
   schedule:
@@ -46,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash run.sh --sources sources.txt --out .local_assets/site
 
-      # manifest.txt of the site has one line "<pool path> <sha256>" for each .deb.
+      # manifest.txt of the site has one line "<path> <sha256>" for the apt source and each .deb.
       - id: compare
         name: Compare with the last deploy
         env:
@@ -72,9 +73,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - if: steps.compare.outputs.changed == 'true'
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-artifact@v4
         with:
+          name: site
           path: .local_assets/site
+          if-no-files-found: error
 
   deploy:
     needs: build
@@ -84,5 +87,23 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: .local_assets/site
+
+      # Without the secret, or with a key that is not the one of npstash.sources, the step fails and
+      # the published site stays.
+      - name: Sign the apt repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: printf '%s\n' "$APT_SIGNING_KEY" | bash run.sh sign --site .local_assets/site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .local_assets/site
+
       - id: deployment
         uses: actions/deploy-pages@v5
